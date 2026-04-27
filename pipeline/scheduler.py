@@ -108,10 +108,17 @@ class RadioScheduler:
         # Metrics
         self.state_changes: list[tuple[float, RadioState]] = []
 
-    def start(self, threaded: bool = False):
-        """Begin the scheduler loop and generation worker."""
+    def start(self, threaded: bool = False, look_ahead: bool = False):
+        """Begin the scheduler loop.
+
+        Args:
+            threaded: Run scheduler in a background thread.
+            look_ahead: Start a background generation worker (EXPERIMENTAL:
+                        MLX threading is fragile — only enable when verified).
+        """
         self._running = True
-        self._start_generation_worker()
+        if look_ahead:
+            self._start_generation_worker()
         # If we already have a current track, skip idle and go straight to playing
         if self.current_track is not None and self.buffer.health().fill_seconds > 0:
             self.state = RadioState.PLAYING

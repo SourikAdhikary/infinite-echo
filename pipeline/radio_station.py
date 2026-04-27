@@ -187,14 +187,23 @@ def main():
     stream.start()
 
     # Pre-fill buffer before starting scheduler
-    print("[Station] Pre-filling buffer...")
-    track, metrics = music.generate(
+    print("[Station] Pre-filling buffer with 2 tracks (look-ahead)...")
+    track1, metrics1 = music.generate(
         prompt=args.music_prompt,
         duration_seconds=min(args.track_duration, 30.0),
     )
-    scheduler.buffer.write(track.audio_samples)
-    scheduler.current_track = track
-    print(f"[Station] Buffer pre-filled: {scheduler.buffer.health().fill_seconds:.1f}s")
+    scheduler.buffer.write(track1.audio_samples)
+    scheduler.current_track = track1
+    print(f"[Station] Track 1 ready: {track1.title}")
+
+    track2, metrics2 = music.generate(
+        prompt=args.music_prompt,
+        duration_seconds=min(args.track_duration, 30.0),
+    )
+    scheduler.buffer.write(track2.audio_samples)
+    scheduler.next_track = track2
+    print(f"[Station] Track 2 ready: {track2.title}")
+    print(f"[Station] Total buffer pre-filled: {scheduler.buffer.health().fill_seconds:.1f}s")
 
     # Start scheduler in main thread for MLX compatibility
     scheduler.start(threaded=False)
