@@ -1,9 +1,9 @@
 """
 scheduler.py
-Radio station state machine and track scheduler.
+Radio station state machine and track scheduler with look-ahead generation.
 
 Manages the lifecycle of the broadcast:
-    STATE_GENERATING   -> ACE-Step is generating the next track into buffer
+    STATE_GENERATING   -> Pull pre-generated track from queue (was ~22s, now ~0s)
     STATE_PLAYING      -> Track is playing from buffer
     STATE_INTERSTITIAL -> DJ voiceover / ad / station ID
     STATE_FUSION       -> Latent morph transition between tracks
@@ -15,12 +15,14 @@ The scheduler runs in its own thread and coordinates:
     - FusionEngine (latent morph via ACE-Step VAE)
     - AudioBuffer (broadcast output)
 
-Dependencies:
-    - pipeline.broadcast (AudioBuffer)
-    - threading, time
+Look-ahead architecture:
+    A background generation worker continuously fills a queue with pre-generated
+    tracks. The main scheduler loop dequeues them instantly instead of blocking
+    on generation. This hides the ~22s generation latency inside playback time.
 """
 
 import enum
+import queue
 import sys
 import threading
 import time
@@ -65,10 +67,11 @@ class DJScript:
 
 class RadioScheduler:
     """
-    Central scheduler for Infinite Echo.
+    Central scheduler for Infinite Echo with look-ahead generation.
 
-    Runs a state machine loop that decides what audio to push into the
-    broadcast buffer and when to trigger model loading/generation.
+    A background worker thread continuously generates tracks and places them
+    in a bounded queue (maxsize=2). The main state machine loop dequeues
+    tracks instantly, eliminating generation latency from the broadcast path.
     """
 
     def __init__(
@@ -91,6 +94,11 @@ class RadioScheduler:
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
+        # Look-ahead generation pipeline
+        self._gen_queue: queue.Queue[Track] = queue.Queue(maxsize=2)
+        self._gen_thread: Optional[threading.Thread] = None
+        self._gen_running = False
+
         # Track history
         self.track_count = 0
         self.current_track: Optional[Track] = None
@@ -101,8 +109,9 @@ class RadioScheduler:
         self.state_changes: list[tuple[float, RadioState]] = []
 
     def start(self, threaded: bool = False):
-        """Begin the scheduler loop."""
+        """Begin the scheduler loop and generation worker."""
         self._running = True
+        self._start_generation_worker()
         # If we already have a current track, skip idle and go straight to playing
         if self.current_track is not None and self.buffer.health().fill_seconds > 0:
             self.state = RadioState.PLAYING
@@ -113,6 +122,31 @@ class RadioScheduler:
         else:
             self._thread = None
             print("[Scheduler] Started (synchronous)")
+
+    def _start_generation_worker(self):
+        """Launch background thread that pre-generates tracks."""
+        self._gen_running = True
+        self._gen_thread = threading.Thread(target=self._generation_worker, daemon=True)
+        self._gen_thread.start()
+        print("[Scheduler] Look-ahead generation worker started")
+
+    def _generation_worker(self):
+        """Continuously generate tracks and put them in the queue."""
+        # MLX streams are thread-local; each thread needs its own GPU stream
+        try:
+            import mlx.core as mx
+            mx.set_default_stream(mx.new_stream(mx.gpu))
+            print("[Scheduler] Generation worker MLX stream initialized")
+        except Exception as e:
+            print(f"[Scheduler] Generation worker MLX init note: {e}")
+
+        while self._gen_running:
+            try:
+                track = self.music_generator()
+                self._gen_queue.put(track, timeout=120)
+            except Exception as e:
+                print(f"[Scheduler] Generation worker error: {e}")
+                time.sleep(0.5)
 
     def run(self):
         """Run the scheduler loop synchronously in the current thread."""
@@ -158,10 +192,13 @@ class RadioScheduler:
             time.sleep(0.5)
 
     def stop(self):
-        """Stop the scheduler."""
+        """Stop the scheduler and generation worker."""
         self._running = False
+        self._gen_running = False
         if self._thread:
             self._thread.join(timeout=5.0)
+        if self._gen_thread:
+            self._gen_thread.join(timeout=5.0)
         print("[Scheduler] Stopped")
 
     def _transition(self, new_state: RadioState):
@@ -170,23 +207,27 @@ class RadioScheduler:
         self.state_changes.append((time.time(), new_state))
         print(f"[Scheduler] {old.value} -> {new_state.value}")
 
-    def _loop(self):
-        """Deprecated: use _run_loop() instead."""
-        self._run_loop()
-
     def _handle_generating(self):
-        """Generate the next track and push to buffer."""
-        print("[Scheduler] Generating next track...")
-        track = self.music_generator()
+        """Pull a pre-generated track from the queue (or fall back to sync)."""
+        print("[Scheduler] Getting next track...")
+        try:
+            # Fast path: dequeue pre-generated track (~0s)
+            track = self._gen_queue.get(timeout=5)
+            source = "queue"
+        except queue.Empty:
+            # Fallback: generate synchronously if worker fell behind (~22s)
+            print("[Scheduler] Queue empty, generating synchronously...")
+            track = self.music_generator()
+            source = "sync"
         self.next_track = track
         self.buffer.write(track.audio_samples)
         self.track_count += 1
-        print(f"[Scheduler] Generated '{track.title}' ({track.duration_seconds:.1f}s)")
+        print(f"[Scheduler] Got '{track.title}' ({track.duration_seconds:.1f}s) from {source}")
         self._transition(RadioState.PLAYING)
 
     def _handle_playing(self, health: BufferHealth):
         """While track plays, decide if we need DJ break or next track."""
-        # Simple heuristic: if buffer has room for another track, generate it
+        # Simple heuristic: if buffer has room for another track, continue cycle
         if self.next_track and self.buffer.available_write() > self.next_track.duration_seconds * 44100 * 2:
             # Check if DJ interstitial is due
             if self.track_count % self.interstitial_interval == 0:

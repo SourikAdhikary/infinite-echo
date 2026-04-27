@@ -88,6 +88,7 @@ def build_station(args):
         backend=args.dj_backend,
         tts_backend=args.tts_backend,
         mode=args.dj_mode,
+        script_mode=args.dj_script_mode,
     )
 
     # 4. Fusion transition engine -- connect to ACE-Step VAE
@@ -163,6 +164,8 @@ def main():
     parser.add_argument("--dj-backend", default="mlx", choices=["metalrt", "mlx"])
     parser.add_argument("--dj-mode", default="resident", choices=["resident", "swappable"])
     parser.add_argument("--tts-backend", default="mlx", choices=["metalrt", "mlx", "cosyvoice_mps"])
+    parser.add_argument("--dj-script-mode", default="template", choices=["llm", "template"],
+                        help="DJ script generation mode (template=fast, llm=slow but dynamic)")
     parser.add_argument("--dj-every-n-tracks", type=int, default=1, help="DJ break every N tracks")
 
     # Fusion

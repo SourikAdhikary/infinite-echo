@@ -51,7 +51,24 @@ class DJInterstitial:
     Supports two backends:
         "mlx":      Primary path using mlx-lm + mlx-audio (guaranteed to work)
         "metalrt":  Future path using MetalRT bindings (stubbed)
+
+    Supports two script modes:
+        "llm":      Use Qwen3-4B for dynamic scripts (~9s latency)
+        "template": Use pre-written templates with slot-filling (~0ms latency)
     """
+
+    _TEMPLATES = [
+        "That was {current_title}. Next up: {next_title} -- {next_mood} vibes for you.",
+        "Smooth transition from {current_mood} to {next_mood}. Here's {next_title}.",
+        "You just heard {current_title}. Stay tuned for {next_title}.",
+        "From {current_mood} soundscapes to {next_mood} energy. This is {next_title}.",
+        "That was {current_title}. Coming up next, {next_title} on Infinite Echo.",
+        "Hope you enjoyed {current_title}. Next: {next_title}, keeping the {next_mood} mood alive.",
+        "Transitioning now. {current_title} fades into {next_title}.",
+        "Infinite Echo here. {current_title} is done. Time for {next_title}.",
+        "The {current_mood} tones of {current_title} give way to {next_title}.",
+        "What a track. {current_title} was beautiful. Next: {next_title}.",
+    ]
 
     def __init__(
         self,
@@ -59,18 +76,24 @@ class DJInterstitial:
         backend: str = "mlx",
         tts_backend: str = "mlx",
         mode: str = "resident",
+        script_mode: str = "template",  # "llm" or "template"
     ):
         self.model_path = model_path
         self.backend = backend
         self.tts_backend = tts_backend
         self.mode = mode
+        self.script_mode = script_mode
         self._llm_model = None
         self._tokenizer = None
         self._tts_model = None
         self._tts_sample_rate = 24000  # Kokoro default
+        self._template_idx = 0
 
-        if mode == "resident":
+        if mode == "resident" and script_mode == "llm":
             self._load_llm()
+            self._load_tts()
+        else:
+            # Template mode: still need TTS, but skip LLM load
             self._load_tts()
 
     def _load_llm(self):
@@ -145,6 +168,44 @@ class DJInterstitial:
         Generate a DJ script referencing the tracks.
         Returns (script_text, emotion_params).
         """
+        if self.script_mode == "template":
+            return self._generate_script_template(current_track, next_track)
+        return self._generate_script_llm(current_track, next_track, listener_context)
+
+    def _generate_script_template(
+        self,
+        current_track: Optional[Track],
+        next_track: Optional[Track],
+    ) -> tuple[str, DJEmotion]:
+        """Fast template-based DJ script (~0ms)."""
+        current_title = current_track.title if current_track else "that track"
+        next_title = next_track.title if next_track else "something special"
+        current_mood = current_track.mood if current_track else "smooth"
+        next_mood = next_track.mood if next_track else "fresh"
+
+        # Truncate titles for natural speech
+        current_title = current_title[:40] if len(current_title) > 40 else current_title
+        next_title = next_title[:40] if len(next_title) > 40 else next_title
+
+        template = self._TEMPLATES[self._template_idx % len(self._TEMPLATES)]
+        self._template_idx += 1
+
+        script = template.format(
+            current_title=current_title,
+            next_title=next_title,
+            current_mood=current_mood,
+            next_mood=next_mood,
+        )
+        emotion = self._mood_to_emotion(next_mood)
+        return script, emotion
+
+    def _generate_script_llm(
+        self,
+        current_track: Optional[Track],
+        next_track: Optional[Track],
+        listener_context: Optional[str] = None,
+    ) -> tuple[str, DJEmotion]:
+        """LLM-based DJ script (~9s)."""
         current_info = f'"{current_track.title}" ({current_track.mood})' if current_track else "the last track"
         next_info = f'"{next_track.title}" ({next_track.mood})' if next_track else "something special"
 
@@ -156,7 +217,6 @@ class DJInterstitial:
                 from mlx_lm import generate
                 from mlx_lm.sample_utils import make_sampler
 
-                # Use the tokenizer's chat template with thinking disabled
                 messages = [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt},
@@ -182,8 +242,7 @@ class DJInterstitial:
         else:
             raw = "That was beautiful. Next up, something just as incredible."
 
-        # Clean up common artifacts and thinking blocks
-        raw = raw.split("</think>")[-1]  # Keep only after </think>
+        raw = raw.split("</think>")[-1]
         raw = raw.split("<|im_end|>")[0].split("<|im_start|>")[0].strip()
         raw = raw.replace("<think>", "").replace("</think>", "").strip()
         if not raw:
