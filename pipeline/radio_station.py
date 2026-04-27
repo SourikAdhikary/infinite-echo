@@ -183,10 +183,7 @@ def main():
 
     scheduler, stream, music, dj = build_station(args)
 
-    # Start broadcast first (drains buffer)
-    stream.start()
-
-    # Pre-fill buffer before starting scheduler
+    # Pre-fill buffer BEFORE starting broadcast stream (avoids initial underruns)
     print("[Station] Pre-filling buffer with 2 tracks (look-ahead)...")
     track1, metrics1 = music.generate(
         prompt=args.music_prompt,
@@ -204,6 +201,9 @@ def main():
     scheduler.next_track = track2
     print(f"[Station] Track 2 ready: {track2.title}")
     print(f"[Station] Total buffer pre-filled: {scheduler.buffer.health().fill_seconds:.1f}s")
+
+    # Start broadcast stream NOW that buffer is full
+    stream.start()
 
     # Start scheduler in main thread for MLX compatibility
     scheduler.start(threaded=False)

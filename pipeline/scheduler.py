@@ -272,7 +272,11 @@ class RadioScheduler:
 
     @property
     def is_healthy(self) -> bool:
-        return self.buffer.health().is_healthy and self.state != RadioState.EMERGENCY
+        health = self.buffer.health()
+        # During GENERATING, buffer < min is expected; only flag if critically low
+        if self.state == RadioState.GENERATING:
+            return health.fill_seconds > 5.0
+        return health.is_healthy and self.state != RadioState.EMERGENCY
 
 
 # --- Self-test / mock ---
