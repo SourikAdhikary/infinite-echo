@@ -37,12 +37,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from pipeline.broadcast import AudioBuffer, BroadcastStream
+from pipeline.broadcast import AudioBuffer, BroadcastStream, SimulatedBroadcastStream
 from pipeline.scheduler import RadioScheduler
-from pipeline.music_gen import MusicGenerator, GenerationMetrics
+from pipeline.music_gen import MusicGenerator
 from pipeline.dj_interstitial import DJInterstitial
 from pipeline.fusion_engine import FusionEngine
 from pipeline.scheduler import Track, DJScript
+from pipeline.lyrics import resolve_lyrics
 
 
 def build_station(args):
@@ -54,7 +55,11 @@ def build_station(args):
 
     # 1. Broadcast output (always running)
     buffer = AudioBuffer(seconds=args.buffer_seconds)
-    stream = BroadcastStream(buffer)
+    stream = (
+        SimulatedBroadcastStream(buffer)
+        if args.audio_backend == "simulated"
+        else BroadcastStream(buffer)
+    )
 
     # 2. Music generator (ACE-Step 1.5 2B DiT -- ~6.5GB)
     if args.mock_music:
@@ -98,14 +103,35 @@ def build_station(args):
         use_mlx=True,
     )
 
-    # 5. Music generator wrapper for scheduler
-    def music_gen_fn() -> Track:
-        track, metrics = music.generate(
+    lyric_track_index = 0
+
+    # 5. Music generator wrapper for scheduler and warmup
+    def music_gen_fn(duration_seconds: float | None = None) -> Track:
+        nonlocal lyric_track_index
+        lyric_track_index += 1
+        lyric_plan = resolve_lyrics(
+            song_mode=args.song_mode,
+            provided_lyrics=args.music_lyrics,
             prompt=args.music_prompt,
-            duration_seconds=args.track_duration,
             genre=args.genre,
             mood=args.mood,
-            lyrics=args.music_lyrics,
+            vocal_language=args.vocal_language,
+            track_index=lyric_track_index,
+            lyric_theme=args.lyric_theme,
+        )
+        if lyric_plan.source != "instrumental":
+            print(
+                f"[Station] Lyrics mode: {lyric_plan.source}, "
+                f"language={lyric_plan.vocal_language}"
+            )
+        track, metrics = music.generate(
+            prompt=args.music_prompt,
+            duration_seconds=duration_seconds or args.track_duration,
+            genre=args.genre,
+            mood=args.mood,
+            lyrics=lyric_plan.lyrics,
+            instrumental=lyric_plan.instrumental,
+            vocal_language=lyric_plan.vocal_language,
             inference_steps=args.music_steps,
         )
         print(f"[Station] Generation metrics: {metrics}")
@@ -151,8 +177,14 @@ def main():
     parser.add_argument("--track-duration", type=float, default=60.0, help="Seconds per track")
     parser.add_argument("--music-prompt", default="Ambient electronic with soft pads",
                         help="Generation prompt")
-    parser.add_argument("--music-lyrics", default="[Instrumental]",
-                        help="Lyrics for generation (or [Instrumental])")
+    parser.add_argument("--song-mode", default="instrumental", choices=["instrumental", "lyrical"],
+                        help="Generate instrumental tracks or lyrical/vocal songs")
+    parser.add_argument("--music-lyrics", default=None,
+                        help="Lyrics for lyrical mode. If omitted, template lyrics are generated.")
+    parser.add_argument("--vocal-language", default="en",
+                        help="ACE-Step vocal language code for lyrical mode, e.g. en, zh, ja")
+    parser.add_argument("--lyric-theme", default=None,
+                        help="Optional theme used by generated template lyrics")
     parser.add_argument("--music-steps", type=int, default=8,
                         help="DiT inference steps (8=turbo, 50=quality)")
     parser.add_argument("--genre", default="ambient")
@@ -178,25 +210,23 @@ def main():
     # Runtime
     parser.add_argument("--duration", type=int, help="Run for N minutes then exit")
     parser.add_argument("--profile", action="store_true", help="Enable memory/thermal profiling")
+    parser.add_argument("--audio-backend", default="sounddevice", choices=["sounddevice", "simulated"],
+                        help="Audio output backend. Use simulated for headless/logging runs.")
+    parser.add_argument("--look-ahead", action=argparse.BooleanOptionalAction, default=False,
+                        help="Generate future tracks in a background worker (default: False; MLX threading is fragile)")
 
     args = parser.parse_args()
 
     scheduler, stream, music, dj = build_station(args)
 
     # Pre-fill buffer BEFORE starting broadcast stream (avoids initial underruns)
-    print("[Station] Pre-filling buffer with 2 tracks (look-ahead)...")
-    track1, metrics1 = music.generate(
-        prompt=args.music_prompt,
-        duration_seconds=min(args.track_duration, 30.0),
-    )
+    print("[Station] Pre-filling buffer with 2 tracks...")
+    track1 = scheduler.music_generator(duration_seconds=min(args.track_duration, 30.0))
     scheduler.buffer.write(track1.audio_samples)
     scheduler.current_track = track1
     print(f"[Station] Track 1 ready: {track1.title}")
 
-    track2, metrics2 = music.generate(
-        prompt=args.music_prompt,
-        duration_seconds=min(args.track_duration, 30.0),
-    )
+    track2 = scheduler.music_generator(duration_seconds=min(args.track_duration, 30.0))
     scheduler.buffer.write(track2.audio_samples)
     scheduler.next_track = track2
     print(f"[Station] Track 2 ready: {track2.title}")
@@ -206,7 +236,7 @@ def main():
     stream.start()
 
     # Start scheduler in main thread for MLX compatibility
-    scheduler.start(threaded=False)
+    scheduler.start(threaded=False, look_ahead=args.look_ahead)
 
     # Monitoring thread (only reads buffer health, no MLX)
     monitor_running = True

@@ -77,7 +77,7 @@ class RadioScheduler:
     def __init__(
         self,
         buffer: AudioBuffer,
-        music_generator: Callable[[], Track],
+        music_generator: Callable[..., Track],
         dj_generator: Callable[[Track, Optional[Track]], DJScript],
         fusion_engine: Optional[Callable[[Track, Track], np.ndarray]] = None,
         interstitial_interval_tracks: int = 1,  # DJ break every N tracks
@@ -98,6 +98,10 @@ class RadioScheduler:
         self._gen_queue: queue.Queue[Track] = queue.Queue(maxsize=2)
         self._gen_thread: Optional[threading.Thread] = None
         self._gen_running = False
+        self._look_ahead_enabled = False
+        self._gen_inflight = False
+        self._gen_failures = 0
+        self._last_wait_log = 0.0
 
         # Track history
         self.track_count = 0
@@ -113,11 +117,14 @@ class RadioScheduler:
 
         Args:
             threaded: Run scheduler in a background thread.
-            look_ahead: Start a background generation worker (EXPERIMENTAL:
-                        MLX threading is fragile — only enable when verified).
+            look_ahead: Start a background generation worker (NOT RECOMMENDED:
+                        MLX streams are thread-local and PyTorch fallback
+                        on worker threads is 12x slower than MLX main-thread).
         """
         self._running = True
+        self._look_ahead_enabled = look_ahead
         if look_ahead:
+            print("[Scheduler] WARNING: look_ahead=True is fragile on MLX (see log for details).")
             self._start_generation_worker()
         # If we already have a current track, skip idle and go straight to playing
         if self.current_track is not None and self.buffer.health().fill_seconds > 0:
@@ -132,8 +139,14 @@ class RadioScheduler:
 
     def _start_generation_worker(self):
         """Launch background thread that pre-generates tracks."""
+        if self._gen_thread and self._gen_thread.is_alive():
+            return
         self._gen_running = True
-        self._gen_thread = threading.Thread(target=self._generation_worker, daemon=True)
+        self._gen_thread = threading.Thread(
+            target=self._generation_worker,
+            name="radio-generation-worker",
+            daemon=True,
+        )
         self._gen_thread.start()
         print("[Scheduler] Look-ahead generation worker started")
 
@@ -148,10 +161,28 @@ class RadioScheduler:
             print(f"[Scheduler] Generation worker MLX init note: {e}")
 
         while self._gen_running:
+            if self._gen_queue.full():
+                time.sleep(0.25)
+                continue
+
             try:
+                self._gen_inflight = True
                 track = self.music_generator()
-                self._gen_queue.put(track, timeout=120)
+                self._gen_inflight = False
+
+                while self._gen_running:
+                    try:
+                        self._gen_queue.put(track, timeout=0.5)
+                        print(
+                            "[Scheduler] Look-ahead queued "
+                            f"'{track.title}' ({self._gen_queue.qsize()}/{self._gen_queue.maxsize})"
+                        )
+                        break
+                    except queue.Full:
+                        continue
             except Exception as e:
+                self._gen_inflight = False
+                self._gen_failures += 1
                 print(f"[Scheduler] Generation worker error: {e}")
                 time.sleep(0.5)
 
@@ -176,6 +207,7 @@ class RadioScheduler:
             if health.fill_seconds < 10:
                 self._transition(RadioState.EMERGENCY)
                 self._handle_emergency()
+                time.sleep(0.5)
                 continue
 
             if self.state == RadioState.IDLE:
@@ -205,7 +237,13 @@ class RadioScheduler:
         if self._thread:
             self._thread.join(timeout=5.0)
         if self._gen_thread:
-            self._gen_thread.join(timeout=5.0)
+            if self._gen_inflight:
+                print("[Scheduler] Waiting for generation worker to finish current track...")
+                self._gen_thread.join()
+            else:
+                self._gen_thread.join(timeout=5.0)
+            if self._gen_thread.is_alive():
+                print("[Scheduler] Generation worker still finishing current track")
         print("[Scheduler] Stopped")
 
     def _transition(self, new_state: RadioState):
@@ -219,11 +257,31 @@ class RadioScheduler:
         print("[Scheduler] Getting next track...")
         try:
             # Fast path: dequeue pre-generated track (~0s)
-            track = self._gen_queue.get(timeout=5)
+            track = self._gen_queue.get_nowait()
             source = "queue"
         except queue.Empty:
+            worker_alive = self._gen_thread is not None and self._gen_thread.is_alive()
+            worker_viable = worker_alive and self._gen_failures < 3
+            if self._look_ahead_enabled and (self._gen_inflight or worker_viable):
+                now = time.time()
+                if now - self._last_wait_log > 5.0:
+                    health = self.buffer.health()
+                    print(
+                        "[Scheduler] Waiting for look-ahead track "
+                        f"(inflight={self._gen_inflight}, queue={self._gen_queue.qsize()}, "
+                        f"failures={self._gen_failures}, buffer={health.fill_seconds:.1f}s)"
+                    )
+                    self._last_wait_log = now
+                return
+
+            if self._look_ahead_enabled and self._gen_failures >= 3:
+                self._gen_running = False
+                self._look_ahead_enabled = False
+                print("[Scheduler] Look-ahead disabled after repeated generation worker failures")
+
             # Fallback: generate synchronously if worker fell behind (~22s)
-            print("[Scheduler] Queue empty, generating synchronously...")
+            reason = "worker unavailable" if self._look_ahead_enabled else "look-ahead disabled"
+            print(f"[Scheduler] Queue empty, generating synchronously ({reason})...")
             track = self.music_generator()
             source = "sync"
         self.next_track = track
