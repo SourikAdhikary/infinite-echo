@@ -124,6 +124,39 @@ uv run python pipeline/radio_station.py \
 
 This starts the station, pre-generates 2 tracks (60s buffer), and broadcasts for 10 minutes.
 
+### Lyrical/vocal songs
+
+ACE-Step can generate vocal songs when lyrics are provided. Infinite Echo defaults to
+instrumental mode, but lyrical mode can use either manual lyrics or local template lyrics.
+
+Manual lyrics:
+
+```bash
+uv run python pipeline/radio_station.py \
+    --song-mode lyrical \
+    --music-prompt "dreamy synthpop song with soft female vocals, 90 BPM, emotional chorus" \
+    --music-lyrics "[Verse 1]
+City lights are fading slow
+I hear your voice in the afterglow
+
+[Chorus]
+We keep running through the night
+Holding echoes, chasing light" \
+    --vocal-language en \
+    --track-duration 90
+```
+
+Auto-template lyrics:
+
+```bash
+uv run python pipeline/radio_station.py \
+    --song-mode lyrical \
+    --music-prompt "late-night synthpop with intimate vocals and a wide chorus" \
+    --lyric-theme "after hours in the city" \
+    --vocal-language en \
+    --track-duration 90
+```
+
 ### With LLM DJ (slower but more dynamic scripts)
 
 ```bash
@@ -144,11 +177,17 @@ uv run python pipeline/radio_station.py \
 | `--music-steps` | 8 | DiT inference steps (8=turbo, 50=quality) |
 | `--track-duration` | 30.0 | Seconds per track |
 | `--music-prompt` | `"Ambient electronic with soft pads"` | Generation prompt |
+| `--song-mode` | `instrumental` | `instrumental` or `lyrical` |
+| `--music-lyrics` | — | Manual lyrics for lyrical mode; omitted means generated template lyrics |
+| `--vocal-language` | `en` | ACE-Step vocal language code for lyrical songs |
+| `--lyric-theme` | — | Theme for generated template lyrics |
 | `--dj-script-mode` | `template` | `template` (fast) or `llm` (dynamic) |
 | `--dj-every-n-tracks` | 1 | DJ break every N tracks |
 | `--fusion-duration` | 3.0 | Transition length in seconds |
 | `--buffer-seconds` | 120 | Ring buffer size |
 | `--duration` | — | Run for N minutes then exit |
+| `--look-ahead` / `--no-look-ahead` | `--no-look-ahead` | Generate future tracks in a background worker (fragile on MLX) |
+| `--audio-backend` | `sounddevice` | Use `simulated` for headless logging runs |
 | `--mock-music` | — | Use mock generator (no ACE-Step, for testing) |
 
 ## How the Look-Ahead Scheduler Works
@@ -209,7 +248,7 @@ IDLE → GENERATING → PLAYING → INTERSTITIAL → FUSION → GENERATING → .
 
 ## Known Limitations
 
-1. **MLX threading**: Background generation workers crash because ACE-Step's MLX streams are thread-local. The workaround is main-thread synchronous generation with a 2-track pre-fill. This works well — RTF stays below 1.0.
+1. **MLX threading**: Look-ahead generation runs in a background worker by default. The worker initializes its own MLX stream because MLX streams are thread-local. If worker generation repeatedly fails, the scheduler falls back to synchronous generation and logs the failure.
 
 2. **Text conditioning is the bottleneck**: The Qwen3-Embedding text encoder takes ~6-7s per track. This is the single largest opportunity for optimization (caching, faster encoder, or prompt reuse).
 
@@ -230,7 +269,7 @@ See `IMPROVEMENT_PLAN.md` for the full roadmap. Next priorities:
 ## Troubleshooting
 
 ### "RuntimeError: There is no Stream(gpu, 0) in current thread"
-This happens if MLX generation is called from a background thread. The scheduler now defaults to synchronous mode with pre-fill. Do not enable `look_ahead=True` unless you have verified MLX thread safety with your ACE-Step build.
+This happens if MLX generation is called from a thread without an initialized MLX stream. The look-ahead worker initializes a GPU stream on startup. If your ACE-Step build still has thread-safety issues, run with `--no-look-ahead` to fall back to main-thread generation.
 
 ### High RTF (> 1.0) on first track
 Expected. MLX `mx.compile` needs a warmup pass. The second track and onward hit the compiled path (~2s DiT vs ~16s on first call).
