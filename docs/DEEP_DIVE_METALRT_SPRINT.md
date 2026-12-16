@@ -1,4 +1,14 @@
 ================================================================================
+HISTORICAL DOCUMENT NOTICE (Updated 2026-12-16)
+--------------------------------------------------------------------------------
+This document is a historical sprint deep-dive from April 2026 evaluating
+MetalRT, CosyVoice2, and early 16GB budget options. MetalRT and CosyVoice2 were
+never integrated into Infinite Echo.
+
+For the current implemented system, see ../PRD.md and ../README.md.
+================================================================================
+
+================================================================================
 PROJECT INFINITE ECHO v2.0 -- TECHNICAL DEEP DIVE (16GB BUDGET)
 Sprint: "MetalRT Feasibility & Local PoC"
 Target Hardware: Apple M5 (24GB Unified Memory), 16GB allocated to Infinite Echo

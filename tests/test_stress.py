@@ -14,23 +14,27 @@ sys.path.insert(0, "/Users/sourik/Projects/infinite-echo")
 
 import numpy as np
 
-from pipeline.broadcast import AudioBuffer, BroadcastStream
+from pipeline.broadcast import AudioBuffer, BroadcastStream, CHANNELS, DTYPE, SAMPLE_RATE
 from pipeline.scheduler import RadioScheduler, Track, DJScript
 from pipeline.fusion_engine import FusionEngine
 
 
 def mock_music_gen() -> Track:
     """Generate a 10-second mock track."""
-    t = np.linspace(0, 10, 10 * 44100 * 2)
+    n_frames = 10 * SAMPLE_RATE
+    t = np.linspace(0, 10, n_frames, endpoint=False, dtype=DTYPE)
     freq = 220 + (np.random.randint(0, 4) * 110)
-    samples = np.sin(2 * np.pi * freq * t).astype(np.float32) * 0.1
+    mono = np.sin(2 * np.pi * freq * t).astype(DTYPE) * 0.1
+    samples = np.repeat(mono[:, None], CHANNELS, axis=1).ravel()
     return Track(title=f"Mock Track {freq}Hz", audio_samples=samples, duration_seconds=10.0, mood="ambient")
 
 
 def mock_dj_gen(current, next_track) -> DJScript:
     """Generate a 1-second mock DJ break."""
-    t = np.linspace(0, 1, 1 * 44100 * 2)
-    samples = np.sin(2 * np.pi * 880 * t).astype(np.float32) * 0.05
+    n_frames = 1 * SAMPLE_RATE
+    t = np.linspace(0, 1, n_frames, endpoint=False, dtype=DTYPE)
+    mono = np.sin(2 * np.pi * 880 * t).astype(DTYPE) * 0.05
+    samples = np.repeat(mono[:, None], CHANNELS, axis=1).ravel()
     return DJScript(text="You're listening to Infinite Echo.", audio_samples=samples, duration_seconds=1.0)
 
 

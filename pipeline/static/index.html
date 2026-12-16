@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Infinite Echo — Live Radio Control</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131823;
+      --panel-alt: #192030;
+      --border: #252f45;
+      --text: #e6ecf5;
+      --muted: #8b98b1;
+      --accent: #5eead4;
+      --accent-2: #60a5fa;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --ok: #34d399;
+      --pink: #f472b6;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #161e2e 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 20px;
+      line-height: 1.45;
+    }
+    .container { max-width: 1120px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 14px 18px; background: var(--panel); border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .pulse-dot {
+      width: 11px; height: 11px; border-radius: 50%; background: var(--ok);
+      box-shadow: 0 0 12px var(--ok);
+    }
+    .pulse-dot.offline { background: var(--danger); box-shadow: 0 0 12px var(--danger); }
+    .brand h1 { font-size: 1.15rem; font-weight: 700; letter-spacing: 0.02em; }
+    .brand span { font-size: 0.82rem; color: var(--muted); }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge {
+      font-size: 0.76rem; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid var(--border); background: var(--panel-alt); color: var(--text);
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .badge.accent { border-color: rgba(94,234,212,0.4); color: var(--accent); }
+    .badge.blue { border-color: rgba(96,165,250,0.4); color: var(--accent-2); }
+    .badge.warn { border-color: rgba(251,191,36,0.5); color: var(--warn); }
+    .badge.danger { border-color: rgba(248,113,113,0.5); color: var(--danger); }
+    .badge.ok { border-color: rgba(52,211,153,0.45); color: var(--ok); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(12, 1fr);
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+      padding: 18px; display: flex; flex-direction: column; gap: 12px;
+    }
+    .col-7 { grid-column: span 7; }
+    .col-5 { grid-column: span 5; }
+    .col-6 { grid-column: span 6; }
+    .col-12 { grid-column: span 12; }
+    @media (max-width: 860px) {
+      .col-7, .col-5, .col-6 { grid-column: span 12; }
+    }
+
+    .card-title {
+      font-size: 0.78rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.08em; color: var(--muted); display: flex;
+      justify-content: space-between; align-items: center;
+    }
+    .track-title { font-size: 1.55rem; font-weight: 700; color: #fff; }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tag {
+      font-size: 0.78rem; padding: 3px 9px; border-radius: 8px;
+      background: var(--panel-alt); border: 1px solid var(--border); color: var(--text);
+    }
+    .lyrics-box {
+      background: var(--panel-alt); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; max-height: 210px; overflow-y: auto;
+      white-space: pre-wrap; font-size: 0.9rem; color: #cbd5e1;
+    }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+    button {
+      cursor: pointer; border: 1px solid var(--border); border-radius: 9px;
+      background: var(--panel-alt); color: var(--text); padding: 8px 14px;
+      font-size: 0.85rem; font-weight: 600; transition: all 0.15s ease;
+    }
+    button:hover { border-color: var(--accent-2); background: #20293d; }
+    button.primary { background: rgba(94,234,212,0.14); border-color: rgba(94,234,212,0.45); color: var(--accent); }
+    button.primary:hover { background: rgba(94,234,212,0.22); }
+    button.liked { background: rgba(244,114,182,0.18); border-color: rgba(244,114,182,0.6); color: var(--pink); }
+
+    canvas#waveform {
+      width: 100%; height: 92px; background: var(--panel-alt);
+      border: 1px solid var(--border); border-radius: 10px; display: block;
+    }
+    .gauge-track {
+      position: relative; width: 100%; height: 14px; background: var(--panel-alt);
+      border: 1px solid var(--border); border-radius: 999px; overflow: hidden;
+    }
+    .gauge-fill {
+      height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent-2), var(--accent));
+      transition: width 0.25s ease;
+    }
+    .gauge-fill.unhealthy { background: linear-gradient(90deg, var(--danger), var(--warn)); }
+    .gauge-meta {
+      display: flex; justify-content: space-between; font-size: 0.8rem; color: var(--muted);
+    }
+
+    .metrics-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+    }
+    .metric-tile {
+      background: var(--panel-alt); border: 1px solid var(--border);
+      border-radius: 10px; padding: 10px 12px;
+    }
+    .metric-label { font-size: 0.73rem; color: var(--muted); text-transform: uppercase; }
+    .metric-value { font-size: 1.1rem; font-weight: 700; margin-top: 2px; }
+
+    .steer-form { display: flex; gap: 8px; }
+    .steer-form input {
+      flex: 1; background: var(--panel-alt); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 12px; color: var(--text); font-size: 0.9rem;
+      outline: none;
+    }
+    .steer-form input:focus { border-color: var(--accent); }
+    .queue-chips { display: flex; flex-wrap: wrap; gap: 6px; min-height: 24px; }
+    .chip {
+      font-size: 0.78rem; padding: 3px 9px; border-radius: 999px;
+      background: rgba(96,165,250,0.14); border: 1px solid rgba(96,165,250,0.35); color: #bfdbfe;
+    }
+    .dj-quote {
+      font-style: italic; font-size: 0.88rem; color: #cbd5e1;
+      background: var(--panel-alt); border-left: 3px solid var(--accent-2);
+      padding: 8px 12px; border-radius: 6px;
+    }
+    .toast {
+      font-size: 0.82rem; color: var(--accent); min-height: 18px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div id="conn-dot" class="pulse-dot offline"></div>
+        <div>
+          <h1>Infinite Echo</h1>
+          <span id="conn-label">Connecting...</span>
+        </div>
+      </div>
+      <div class="badges">
+        <span id="state-badge" class="badge accent">IDLE</span>
+        <span id="backend-badge" class="badge blue">BACKEND: --</span>
+        <span id="cliff-badge" class="badge ok">MLX OK</span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <!-- Now Playing -->
+      <section class="card col-7">
+        <div class="card-title">
+          <span>Now Playing</span>
+          <span id="arc-phase-badge" class="badge">--</span>
+        </div>
+        <div id="np-title" class="track-title">Waiting for track...</div>
+        <div id="np-tags" class="tag-row"></div>
+        <div id="np-lyrics" class="lyrics-box">Lyrics / track details will appear here.</div>
+        <div class="controls">
+          <button id="btn-like" onclick="sendAction('like')">♡ Like</button>
+          <button id="btn-skip" onclick="sendAction('skip')">⏭ Skip</button>
+          <button class="primary" onclick="saveTrack('mp3')">⬇ Save MP3</button>
+          <button onclick="saveTrack('wav')">⬇ Save WAV</button>
+        </div>
+        <div id="action-toast" class="toast"></div>
+      </section>
+
+      <!-- Up Next & Live Steering -->
+      <section class="card col-5">
+        <div class="card-title"><span>Up Next</span><span id="up-next-phase" class="badge">--</span></div>
+        <div id="un-title" style="font-size: 1.12rem; font-weight: 600;">Queued next track...</div>
+        <div id="un-tags" class="tag-row"></div>
+        <div class="card-title" style="margin-top: 4px;"><span>Last DJ Break</span></div>
+        <div id="dj-script" class="dj-quote">No DJ script yet.</div>
+
+        <div class="card-title" style="margin-top: 6px;"><span>Call the DJ (Live Steering)</span></div>
+        <form class="steer-form" onsubmit="submitSteer(event)">
+          <input id="steer-input" type="text" placeholder="e.g. switch to upbeat rainy synthwave" />
+          <button type="submit" class="primary">Send</button>
+        </form>
+        <div id="steer-queue" class="queue-chips"></div>
+      </section>
+
+      <!-- Waveform & Buffer Health -->
+      <section class="card col-6">
+        <div class="card-title">
+          <span>Live Waveform &amp; Audio Buffer</span>
+          <span id="buf-health-badge" class="badge ok">HEALTHY</span>
+        </div>
+        <canvas id="waveform" width="640" height="120"></canvas>
+        <div class="gauge-track">
+          <div id="buf-fill-bar" class="gauge-fill"></div>
+        </div>
+        <div class="gauge-meta">
+          <span id="buf-fill-text">0.0s / 0.0s (0%)</span>
+          <span id="buf-underruns">Underruns: 0</span>
+        </div>
+      </section>
+
+      <!-- Telemetry -->
+      <section class="card col-6">
+        <div class="card-title">
+          <span>Engine Telemetry</span>
+          <span id="track-count-badge" class="badge">TRACKS: 0</span>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-tile">
+            <div class="metric-label">Live RTF</div>
+            <div id="m-live-rtf" class="metric-value">0.000</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Avg RTF</div>
+            <div id="m-avg-rtf" class="metric-value">0.000</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">MLX Peak Mem</div>
+            <div id="m-mlx-mem" class="metric-value">0.00 GB</div>
+          </div>
+          <div class="metric-tile">
+            <div class="metric-label">Process RSS</div>
+            <div id="m-rss-mem" class="metric-value">0.00 GB</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <script>
+    let ws = null;
+    let latestStatus = null;
+
+    function setToast(msg, isError = false) {
+      const el = document.getElementById("action-toast");
+      el.style.color = isError ? "var(--danger)" : "var(--accent)";
+      el.textContent = msg;
+    }
+
+    function renderTags(containerId, track) {
+      const el = document.getElementById(containerId);
+      el.innerHTML = "";
+      if (!track) return;
+      const tags = [];
+      if (track.mood) tags.push(`mood: ${track.mood}`);
+      if (track.genre) tags.push(`genre: ${track.genre}`);
+      if (track.bpm) tags.push(`${track.bpm} BPM`);
+      if (track.keyscale) tags.push(track.keyscale);
+      tags.push(track.instrumental ? "instrumental" : `vocals (${track.vocal_language || "en"})`);
+      for (const text of tags) {
+        const span = document.createElement("span");
+        span.className = "tag";
+        span.textContent = text;
+        el.appendChild(span);
+      }
+    }
+
+    function drawWaveform(bins) {
+      const canvas = document.getElementById("waveform");
+      const ctx = canvas.getContext("2d");
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const vals = Array.isArray(bins) && bins.length ? bins : new Array(64).fill(0);
+      const barW = w / vals.length;
+      for (let i = 0; i < vals.length; i++) {
+        const v = Math.max(0.03, Math.min(1, Number(vals[i]) || 0));
+        const barH = v * (h - 14);
+        const x = i * barW + 2;
+        const y = (h - barH) / 2;
+        ctx.fillStyle = v > 0.7 ? "#5eead4" : "#60a5fa";
+        ctx.fillRect(x, y, Math.max(2, barW - 4), barH);
+      }
+    }
+
+    function applyStatus(data) {
+      latestStatus = data;
+      document.getElementById("state-badge").textContent = (data.state || "idle").toUpperCase();
+
+      const m = data.metrics || {};
+      const backend = (m.active_backend || "unknown").toUpperCase();
+      document.getElementById("backend-badge").textContent = `BACKEND: ${backend}`;
+      const cliffBadge = document.getElementById("cliff-badge");
+      if (m.mlx_cliff_detected) {
+        cliffBadge.textContent = "MLX CLIFF FALLBACK";
+        cliffBadge.className = "badge danger";
+      } else {
+        cliffBadge.textContent = "MLX OK";
+        cliffBadge.className = "badge ok";
+      }
+
+      document.getElementById("track-count-badge").textContent = `TRACKS: ${m.track_count ?? 0}`;
+      document.getElementById("m-live-rtf").textContent = Number(m.live_rtf || 0).toFixed(3);
+      document.getElementById("m-avg-rtf").textContent = Number(m.avg_rtf || 0).toFixed(3);
+      document.getElementById("m-mlx-mem").textContent = `${Number(m.mlx_peak_memory_gb || 0).toFixed(2)} GB`;
+      document.getElementById("m-rss-mem").textContent = `${Number(m.process_rss_gb || 0).toFixed(2)} GB`;
+
+      const np = data.now_playing;
+      document.getElementById("np-title").textContent = np ? np.title : "Waiting for track...";
+      document.getElementById("arc-phase-badge").textContent = np && np.arc_phase ? np.arc_phase : "--";
+      renderTags("np-tags", np);
+      document.getElementById("np-lyrics").textContent =
+        np && np.lyrics ? np.lyrics : (np && np.instrumental ? "[Instrumental]" : "No lyrics available.");
+
+      const likeBtn = document.getElementById("btn-like");
+      if (np && np.liked) {
+        likeBtn.className = "liked";
+        likeBtn.textContent = "♥ Liked";
+      } else {
+        likeBtn.className = "";
+        likeBtn.textContent = "♡ Like";
+      }
+
+      const un = data.up_next;
+      document.getElementById("un-title").textContent = un ? un.title : "Generating / Standby...";
+      document.getElementById("up-next-phase").textContent = un && un.arc_phase ? un.arc_phase : "--";
+      renderTags("un-tags", un);
+
+      document.getElementById("dj-script").textContent = data.last_dj_script || "No DJ script yet.";
+
+      const sq = document.getElementById("steer-queue");
+      sq.innerHTML = "";
+      for (const req of (data.steering_queue || [])) {
+        const chip = document.createElement("span");
+        chip.className = "chip";
+        chip.textContent = req;
+        sq.appendChild(chip);
+      }
+
+      const b = data.buffer || {};
+      const pct = Math.max(0, Math.min(100, Number(b.fill_percent || 0)));
+      const fillBar = document.getElementById("buf-fill-bar");
+      fillBar.style.width = `${pct}%`;
+      fillBar.className = b.is_healthy ? "gauge-fill" : "gauge-fill unhealthy";
+      const healthBadge = document.getElementById("buf-health-badge");
+      healthBadge.textContent = b.is_healthy ? "HEALTHY" : "LOW BUFFER";
+      healthBadge.className = b.is_healthy ? "badge ok" : "badge warn";
+      document.getElementById("buf-fill-text").textContent =
+        `${Number(b.fill_seconds || 0).toFixed(1)}s / ${Number(b.capacity_seconds || 0).toFixed(1)}s (${pct.toFixed(0)}%)`;
+      document.getElementById("buf-underruns").textContent = `Underruns: ${b.total_underruns ?? 0}`;
+
+      drawWaveform(data.waveform);
+    }
+
+    async function restPost(url, payload) {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload !== undefined ? JSON.stringify(payload) : undefined,
+      });
+      const body = await res.json();
+      if (!res.ok) {
+        throw new Error(body.detail || `HTTP ${res.status}`);
+      }
+      return body;
+    }
+
+    async function sendAction(type) {
+      try {
+        if (type === "skip") {
+          await restPost("/api/skip");
+          setToast("Skipped to next track.");
+        } else if (type === "like") {
+          const trackId = latestStatus?.now_playing?.track_id || null;
+          const res = await restPost("/api/like", trackId ? { track_id: trackId } : {});
+          setToast(res.liked ? `Liked '${res.title}'` : `Unliked '${res.title}'`);
+        }
+        refreshOnce();
+      } catch (err) {
+        setToast(err.message, true);
+      }
+    }
+
+    async function saveTrack(fmt) {
+      try {
+        const trackId = latestStatus?.now_playing?.track_id || null;
+        const res = await restPost("/api/save", { track_id: trackId, format: fmt });
+        setToast(`Saved ${res.format.toUpperCase()}: ${res.path}`);
+      } catch (err) {
+        setToast(err.message, true);
+      }
+    }
+
+    async function submitSteer(evt) {
+      evt.preventDefault();
+      const input = document.getElementById("steer-input");
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        await restPost("/api/steer", { text });
+        input.value = "";
+        setToast(`Queued DJ request: "${text}"`);
+        refreshOnce();
+      } catch (err) {
+        setToast(err.message, true);
+      }
+    }
+
+    async function refreshOnce() {
+      try {
+        const res = await fetch("/api/status");
+        if (res.ok) applyStatus(await res.json());
+      } catch (_) {}
+    }
+
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.onopen = () => {
+        document.getElementById("conn-dot").className = "pulse-dot";
+        document.getElementById("conn-label").textContent = "Live WebSocket Connected";
+      };
+      ws.onmessage = (evt) => {
+        try {
+          const msg = JSON.parse(evt.data);
+          if (msg && msg.type === "status") {
+            applyStatus(msg);
+          }
+        } catch (_) {}
+      };
+      ws.onclose = () => {
+        document.getElementById("conn-dot").className = "pulse-dot offline";
+        document.getElementById("conn-label").textContent = "Reconnecting...";
+        setTimeout(connectWS, 1500);
+      };
+    }
+
+    refreshOnce();
+    connectWS();
+  </script>
+</body>
+</html>

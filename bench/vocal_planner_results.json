@@ -1,0 +1,109 @@
+{
+  "timestamp": "2026-12-16T15:04:45Z",
+  "checkpoint_dir": "/Users/sourik/Projects/ACE-Step-1.5/checkpoints",
+  "checkpoints_present": {
+    "acestep-v15-turbo": true,
+    "acestep-5Hz-lm-1.7B": true,
+    "acestep-v15-base": false
+  },
+  "planner_mode_lyrical_default_recommended": false,
+  "gate_rule": "PLANNER_MODE_LYRICAL_DEFAULT = True iff 90s Planner Mode has clean vocals and RTF < 0.8",
+  "results": [
+    {
+      "mode": "dit_only",
+      "init_llm": false,
+      "target_duration_s": 60.0,
+      "actual_duration_s": 60.0,
+      "generation_time_s": 37.40336508397013,
+      "rtf": 0.6233894180661689,
+      "peak_memory_gb": 12.019263092428446,
+      "mlx_peak_memory_gb": 12.019263092428446,
+      "process_rss_gb": 0.3956451416015625,
+      "active_backend": "mlx",
+      "vae_backend": "mlx",
+      "mlx_cliff_detected": false,
+      "wav_path": "/Users/sourik/Projects/infinite-echo/outputs/vocal_bench/dit_only_60s.wav",
+      "spectral": {
+        "vocal_band_energy_db": -57.45338439941406,
+        "high_band_energy_db": -65.29273986816406,
+        "energy_ratio": 7.83935546875,
+        "zero_crossing_rate": 0.053087358504256964,
+        "spectral_centroid_hz": 1552.185872468639,
+        "duration_s": 60.0
+      },
+      "clean_vocals_heuristic": false
+    },
+    {
+      "mode": "dit_only",
+      "init_llm": false,
+      "target_duration_s": 90.0,
+      "actual_duration_s": 90.0,
+      "generation_time_s": 55.360198833048344,
+      "rtf": 0.6151133203672038,
+      "peak_memory_gb": 12.034094657748938,
+      "mlx_peak_memory_gb": 12.034094657748938,
+      "process_rss_gb": 0.4894256591796875,
+      "active_backend": "mlx",
+      "vae_backend": "mlx",
+      "mlx_cliff_detected": false,
+      "wav_path": "/Users/sourik/Projects/infinite-echo/outputs/vocal_bench/dit_only_90s.wav",
+      "spectral": {
+        "vocal_band_energy_db": -55.51756286621094,
+        "high_band_energy_db": -63.609619140625,
+        "energy_ratio": 8.092056274414062,
+        "zero_crossing_rate": 0.0488111183001161,
+        "spectral_centroid_hz": 1560.0181034877746,
+        "duration_s": 90.0
+      },
+      "clean_vocals_heuristic": false
+    },
+    {
+      "mode": "planner_llm",
+      "init_llm": true,
+      "target_duration_s": 60.0,
+      "actual_duration_s": 60.0,
+      "generation_time_s": 107.91270029195584,
+      "rtf": 1.7985450048659308,
+      "peak_memory_gb": 15.473061423748732,
+      "mlx_peak_memory_gb": 15.473061423748732,
+      "process_rss_gb": 0.8021087646484375,
+      "active_backend": "mlx",
+      "vae_backend": "mlx",
+      "mlx_cliff_detected": false,
+      "wav_path": "/Users/sourik/Projects/infinite-echo/outputs/vocal_bench/planner_llm_60s.wav",
+      "spectral": {
+        "vocal_band_energy_db": -40.65271759033203,
+        "high_band_energy_db": -54.9189453125,
+        "energy_ratio": 14.266227722167969,
+        "zero_crossing_rate": 0.033136609907120744,
+        "spectral_centroid_hz": 1493.9293590631105,
+        "duration_s": 60.0
+      },
+      "clean_vocals_heuristic": false
+    },
+    {
+      "mode": "planner_llm",
+      "init_llm": true,
+      "target_duration_s": 90.0,
+      "actual_duration_s": 90.0,
+      "generation_time_s": 127.07478729216382,
+      "rtf": 1.4119420810240424,
+      "peak_memory_gb": 15.487892989069223,
+      "mlx_peak_memory_gb": 15.487892989069223,
+      "process_rss_gb": 0.8508453369140625,
+      "active_backend": "mlx",
+      "vae_backend": "mlx",
+      "mlx_cliff_detected": false,
+      "wav_path": "/Users/sourik/Projects/infinite-echo/outputs/vocal_bench/planner_llm_90s.wav",
+      "spectral": {
+        "vocal_band_energy_db": -39.41310501098633,
+        "high_band_energy_db": -52.18022918701172,
+        "energy_ratio": 12.76712417602539,
+        "zero_crossing_rate": 0.06665996476715687,
+        "spectral_centroid_hz": 1904.7180818053798,
+        "duration_s": 90.0
+      },
+      "clean_vocals_heuristic": true
+    }
+  ]
+}

@@ -1,4 +1,16 @@
 ================================================================================
+HISTORICAL DOCUMENT NOTICE (Updated 2026-12-16)
+--------------------------------------------------------------------------------
+This document captures the original April 2026 architecture exploration (when
+MetalRT was evaluated for LLM/TTS and the pipeline ran at 44.1 kHz). MetalRT
+was NOT integrated; the running system uses native MLX + 48 kHz CoreAudio,
+StationDirector, equal-power crossfade/ducking, a FastAPI/WebSocket UI, HTTP
+audio streaming, and process-isolated SharedMemory look-ahead.
+
+For the current system architecture, see ../PRD.md and ../README.md.
+================================================================================
+
+================================================================================
 INFINITE ECHO -- COMPLETE ARCHITECTURE DOCUMENT WITH SOURCES
 Document Version: 1.0
 Date: 2026-04-26

@@ -3,33 +3,31 @@ dj_interstitial.py
 DJ voiceover generation: script writing + TTS synthesis.
 
 Responsibility:
-    - Load a DJ reasoning model (Qwen3-4B via mlx-lm)
-    - Generate short scripts (2-4 sentences) referencing current/next track
+    - Generate short scripts (1-3 sentences) via templates (~0ms) or Qwen3-4B (mlx-lm)
     - Synthesize voice via Kokoro (mlx-audio)
-    - Return audio samples ready for the broadcast buffer (44.1kHz stereo)
-
-Key constraint:
-    The DJ model stays RESIDENT alongside ACE-Step 1.5 because the 2B
-    variant leaves ~6.7GB of headroom. No swapping needed.
+    - Resample 24kHz -> native 48kHz stereo via soxr (or scipy fallback)
+    - Support two-stage async pre-generation (prepare_script + synthesize_script)
 
 Dependencies:
     - mlx-lm (for MLX LLM path)
     - mlx-audio (for Kokoro TTS path)
-    - librosa (for resampling 24kHz -> 44.1kHz)
+    - soxr / scipy (for 24kHz -> 48kHz resampling)
 """
 
 import gc
+import math
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from pipeline.scheduler import Track, DJScript
+from pipeline.broadcast import CHANNELS, DTYPE, SAMPLE_RATE
+from pipeline.scheduler import DJScript, Track
 
 
 @dataclass
@@ -44,17 +42,13 @@ class DJInterstitial:
     """
     Generates DJ voiceovers for track transitions.
 
-    MEMORY CONSTRAINT: Under the 16GB budget, we use Qwen3-4B (~2.5GB)
-    instead of Gemma 4 (~15GB) because Gemma 4 cannot coexist with ACE-Step.
-    Kokoro TTS (~0.3GB) is used instead of CosyVoice2 (~3-4GB).
-
     Supports two backends:
-        "mlx":      Primary path using mlx-lm + mlx-audio (guaranteed to work)
+        "mlx":      Primary path using mlx-lm + mlx-audio
         "metalrt":  Future path using MetalRT bindings (stubbed)
 
     Supports two script modes:
-        "llm":      Use Qwen3-4B for dynamic scripts (~9s latency)
-        "template": Use pre-written templates with slot-filling (~0ms latency)
+        "llm":      Use Qwen3-4B for dynamic scripts
+        "template": Use pre-written templates with slot-filling (~0ms latency, never loads LLM)
     """
 
     _TEMPLATES = [
@@ -91,10 +85,7 @@ class DJInterstitial:
 
         if mode == "resident" and script_mode == "llm":
             self._load_llm()
-            self._load_tts()
-        else:
-            # Template mode: still need TTS, but skip LLM load
-            self._load_tts()
+        self._load_tts()
 
     def _load_llm(self):
         """Load the DJ reasoning model into memory."""
@@ -127,10 +118,13 @@ class DJInterstitial:
 
     def _load_tts(self):
         """Load TTS model."""
+        if self.tts_backend == "mock":
+            self._tts_model = None
+            return
         if self.tts_backend == "metalrt":
             try:
                 from infra.metalrt_bindings import MetalRTManager
-                # stub
+                _ = MetalRTManager
                 print("[DJ] TTS loaded via MetalRT (stub)")
             except ImportError:
                 print("[DJ] MetalRT TTS not available, falling back to mlx-audio")
@@ -158,32 +152,83 @@ class DJInterstitial:
         gc.collect()
         print("[DJ] LLM unloaded")
 
+    def prepare_script(
+        self,
+        current_track: Optional[Track],
+        next_track: Optional[Track],
+        listener_context: Optional[str] = None,
+        director_context: Optional[dict[str, Any]] = None,
+    ) -> tuple[str, DJEmotion]:
+        """Pure script generation stage (no TTS synthesis)."""
+        loaded_here = False
+        if self.script_mode == "llm" and self._llm_model is None:
+            self._load_llm()
+            loaded_here = True
+        try:
+            return self._generate_script(
+                current_track,
+                next_track,
+                listener_context=listener_context,
+                director_context=director_context,
+            )
+        finally:
+            if loaded_here and self.mode == "swappable":
+                self._unload_llm()
+
+    def synthesize_script(self, text: str, emotion: DJEmotion) -> DJScript:
+        """Pure TTS synthesis stage returning a 48kHz stereo DJScript."""
+        samples = self._synthesize(text, emotion)
+        duration = len(samples) / (SAMPLE_RATE * CHANNELS)
+        return DJScript(text=text, audio_samples=samples, duration_seconds=duration)
+
     def _generate_script(
         self,
         current_track: Optional[Track],
         next_track: Optional[Track],
         listener_context: Optional[str] = None,
+        director_context: Optional[dict[str, Any]] = None,
     ) -> tuple[str, DJEmotion]:
         """
         Generate a DJ script referencing the tracks.
         Returns (script_text, emotion_params).
         """
         if self.script_mode == "template":
-            return self._generate_script_template(current_track, next_track)
-        return self._generate_script_llm(current_track, next_track, listener_context)
+            return self._generate_script_template(
+                current_track,
+                next_track,
+                listener_context=listener_context,
+                director_context=director_context,
+            )
+        return self._generate_script_llm(
+            current_track,
+            next_track,
+            listener_context=listener_context,
+            director_context=director_context,
+        )
 
     def _generate_script_template(
         self,
         current_track: Optional[Track],
         next_track: Optional[Track],
+        listener_context: Optional[str] = None,
+        director_context: Optional[dict[str, Any]] = None,
     ) -> tuple[str, DJEmotion]:
         """Fast template-based DJ script (~0ms)."""
+        ctx = director_context or {}
         current_title = current_track.title if current_track else "that track"
-        next_title = next_track.title if next_track else "something special"
-        current_mood = current_track.mood if current_track else "smooth"
-        next_mood = next_track.mood if next_track else "fresh"
+        next_title = (
+            next_track.title
+            if next_track
+            else ctx.get("upcoming_title") or "something special"
+        )
+        current_mood = (current_track.mood if current_track and current_track.mood else "smooth")
+        next_mood = (
+            (next_track.mood if next_track and next_track.mood else None)
+            or ctx.get("upcoming_mood")
+            or "fresh"
+        )
 
-        # Truncate titles for natural speech
+        # Truncate titles cleanly for natural speech
         current_title = current_title[:40] if len(current_title) > 40 else current_title
         next_title = next_title[:40] if len(next_title) > 40 else next_title
 
@@ -196,6 +241,11 @@ class DJInterstitial:
             current_mood=current_mood,
             next_mood=next_mood,
         )
+
+        effective_listener = (listener_context or ctx.get("listener_context") or "").strip()
+        if effective_listener:
+            script = f"Shout out to our listener requesting {effective_listener}! {script}"
+
         emotion = self._mood_to_emotion(next_mood)
         return script, emotion
 
@@ -204,13 +254,43 @@ class DJInterstitial:
         current_track: Optional[Track],
         next_track: Optional[Track],
         listener_context: Optional[str] = None,
+        director_context: Optional[dict[str, Any]] = None,
     ) -> tuple[str, DJEmotion]:
-        """LLM-based DJ script (~9s)."""
-        current_info = f'"{current_track.title}" ({current_track.mood})' if current_track else "the last track"
-        next_info = f'"{next_track.title}" ({next_track.mood})' if next_track else "something special"
+        """LLM-based DJ script."""
+        ctx = director_context or {}
+        current_info = (
+            f'"{current_track.title}" ({current_track.mood})' if current_track else "the last track"
+        )
+        next_title = next_track.title if next_track else ctx.get("upcoming_title")
+        next_mood = (next_track.mood if next_track else None) or ctx.get("upcoming_mood") or "neutral"
+        next_info = f'"{next_title}" ({next_mood})' if next_title else "something special"
 
-        system_prompt = "You are Infinite Echo, a warm AI radio DJ. Keep responses to 1-2 sentences. Be conversational and reference the music mood when relevant."
-        user_prompt = f"Just played: {current_info}\nComing up: {next_info}\n{listener_context or ''}\n\nDJ:"
+        context_lines = []
+        if ctx.get("time_of_day"):
+            context_lines.append(f"Time of day: {ctx['time_of_day']}")
+        if ctx.get("arc_phase"):
+            context_lines.append(f"Show arc: {ctx['arc_phase']}")
+        if ctx.get("vibe_shift"):
+            context_lines.append(f"Vibe shift: {ctx['vibe_shift']}")
+        if ctx.get("upcoming_bpm") or ctx.get("upcoming_key"):
+            context_lines.append(
+                f"Upcoming musical details: {ctx.get('upcoming_bpm', '')} BPM {ctx.get('upcoming_key', '')}".strip()
+            )
+        effective_listener = (listener_context or ctx.get("listener_context") or "").strip()
+        if effective_listener:
+            context_lines.append(f"Listener request / shout-out: {effective_listener}")
+
+        extra_context = "\n".join(context_lines)
+        system_prompt = (
+            "You are Infinite Echo, a warm AI radio DJ. Keep responses to 1-2 sentences. "
+            "Be conversational, reference the track titles and music mood, and include any "
+            "listener shout-out naturally."
+        )
+        user_prompt = (
+            f"Just played: {current_info}\n"
+            f"Coming up: {next_info}\n"
+            f"{extra_context}\n\nDJ:"
+        )
 
         if self.backend == "mlx" and self._llm_model is not None:
             try:
@@ -232,23 +312,29 @@ class DJInterstitial:
                     self._llm_model,
                     self._tokenizer,
                     prompt=prompt,
-                    max_tokens=48,
+                    max_tokens=64,
                     verbose=False,
                     sampler=sampler,
                 )
             except Exception as e:
                 print(f"[DJ] Generation error: {e}")
-                raw = "That was beautiful. Next up, something just as incredible."
+                raw = self._generate_script_template(
+                    current_track, next_track, listener_context=listener_context, director_context=director_context
+                )[0]
         else:
-            raw = "That was beautiful. Next up, something just as incredible."
+            raw = self._generate_script_template(
+                current_track, next_track, listener_context=listener_context, director_context=director_context
+            )[0]
 
         raw = raw.split("</think>")[-1]
         raw = raw.split("<|im_end|>")[0].split("<|im_start|>")[0].strip()
         raw = raw.replace("<think>", "").replace("</think>", "").strip()
         if not raw:
-            raw = "That was beautiful. Next up, something just as incredible."
+            raw = self._generate_script_template(
+                current_track, next_track, listener_context=listener_context, director_context=director_context
+            )[0]
 
-        emotion = self._mood_to_emotion(next_track.mood if next_track else "neutral")
+        emotion = self._mood_to_emotion(next_mood)
         return raw, emotion
 
     def _mood_to_emotion(self, mood: str) -> DJEmotion:
@@ -267,23 +353,35 @@ class DJInterstitial:
     def _synthesize(self, text: str, emotion: DJEmotion) -> np.ndarray:
         """
         Synthesize speech from text + emotion.
-        Returns float32 audio samples (stereo interleaved at 44.1kHz).
+        Returns float32 audio samples (stereo interleaved at 48kHz).
         """
         if self.tts_backend == "mlx" and self._tts_model is not None:
             return self._synthesize_kokoro_mlx(text, emotion)
         return self._synthesize_mock(text)
 
-    def _synthesize_kokoro_mlx(self, text: str, emotion: DJEmotion) -> np.ndarray:
-        """Synthesize via mlx-audio Kokoro."""
-        import librosa
+    @staticmethod
+    def _resample_to_broadcast(audio_mono: np.ndarray, orig_sr: int, target_sr: int = SAMPLE_RATE) -> np.ndarray:
+        """Resample mono audio to 48kHz using soxr with scipy.signal.resample_poly fallback."""
+        if orig_sr == target_sr:
+            return np.asarray(audio_mono, dtype=DTYPE)
+        try:
+            import soxr
+            return np.asarray(soxr.resample(audio_mono, orig_sr, target_sr), dtype=DTYPE)
+        except Exception:
+            from scipy import signal
+            g = math.gcd(int(orig_sr), int(target_sr))
+            up = int(target_sr) // g
+            down = int(orig_sr) // g
+            return np.asarray(signal.resample_poly(audio_mono, up, down), dtype=DTYPE)
 
+    def _synthesize_kokoro_mlx(self, text: str, emotion: DJEmotion) -> np.ndarray:
+        """Synthesize via mlx-audio Kokoro and resample to 48kHz stereo."""
         if self._tts_model is None:
             return self._synthesize_mock(text)
 
         try:
-            # Adjust speed based on emotion
             speed = 0.9 if emotion.energy == "calm" else 1.1 if emotion.energy == "energetic" else 1.0
-            voice = "af_bella"  # Default female voice
+            voice = "af_bella"
 
             results = list(self._tts_model.generate(
                 text=text,
@@ -295,71 +393,63 @@ class DJInterstitial:
             if not results:
                 return self._synthesize_mock(text)
 
-            # Concatenate all segments
-            import numpy as np
-            all_audio = [np.array(r.audio) for r in results]
-            audio_mono = np.concatenate(all_audio).astype(np.float32)
+            all_audio = [np.asarray(r.audio, dtype=DTYPE) for r in results]
+            audio_mono = np.concatenate(all_audio).astype(DTYPE)
 
-            # Resample from 24kHz to 44.1kHz
-            audio_mono_44k = librosa.resample(
-                audio_mono,
-                orig_sr=self._tts_sample_rate,
-                target_sr=44100,
-            )
-
-            # Convert mono to stereo interleaved
-            stereo = np.zeros(len(audio_mono_44k) * 2, dtype=np.float32)
-            stereo[0::2] = audio_mono_44k
-            stereo[1::2] = audio_mono_44k
-
-            return stereo
+            audio_48k = self._resample_to_broadcast(audio_mono, int(self._tts_sample_rate), SAMPLE_RATE)
+            return np.repeat(audio_48k[:, None], CHANNELS, axis=1).ravel().astype(DTYPE)
 
         except Exception as e:
             print(f"[DJ] TTS synthesis error: {e}")
             return self._synthesize_mock(text)
 
     def _synthesize_mock(self, text: str) -> np.ndarray:
-        """Fallback: generate silence proportional to text length."""
+        """Fallback: generate silence proportional to text length at 48kHz stereo."""
         seconds = max(2.0, len(text.split()) * 0.3)
-        return np.zeros(int(seconds * 44100 * 2), dtype=np.float32)
+        return np.zeros(int(round(seconds * SAMPLE_RATE)) * CHANNELS, dtype=DTYPE)
 
     def generate(
         self,
         current_track: Optional[Track],
         next_track: Optional[Track],
         listener_context: Optional[str] = None,
+        precomputed_script: Optional[tuple[str, DJEmotion]] = None,
+        director_context: Optional[dict[str, Any]] = None,
     ) -> DJScript:
         """
-        Generate a complete DJ interstitial.
+        Generate a complete DJ interstitial at 48kHz stereo.
+        Never allocates a fresh MLX GPU stream per call and never loads the LLM
+        when script_mode == "template".
         """
-        # Ensure MLX stream is set for this thread
-        try:
-            import mlx.core as mx
-            mx.set_default_stream(mx.new_stream(mx.gpu))
-        except Exception:
-            pass
-
         t0 = time.perf_counter()
 
         if self.mode == "swappable":
-            self._load_llm()
-            self._load_tts()
+            if self._tts_model is None:
+                self._load_tts()
 
-        script, emotion = self._generate_script(current_track, next_track, listener_context)
-        t1 = time.perf_counter()
+        try:
+            if precomputed_script is not None:
+                script, emotion = precomputed_script
+            else:
+                script, emotion = self.prepare_script(
+                    current_track,
+                    next_track,
+                    listener_context=listener_context,
+                    director_context=director_context,
+                )
+            t1 = time.perf_counter()
 
-        samples = self._synthesize(script, emotion)
-        duration = len(samples) / (44100 * 2)
-
-        if self.mode == "swappable":
-            self._unload_llm()
-            self._tts_model = None
-            gc.collect()
-
-        t2 = time.perf_counter()
-        print(f"[DJ] Interstitial: script={t1-t0:.1f}s, tts={t2-t1:.1f}s, total={t2-t0:.1f}s, dur={duration:.1f}s")
-
-        return DJScript(text=script, audio_samples=samples, duration_seconds=duration)
+            dj_script = self.synthesize_script(script, emotion)
+            t2 = time.perf_counter()
+            print(
+                f"[DJ] Interstitial: script={t1-t0:.1f}s, tts={t2-t1:.1f}s, "
+                f"total={t2-t0:.1f}s, dur={dj_script.duration_seconds:.1f}s"
+            )
+            return dj_script
+        finally:
+            if self.mode == "swappable":
+                self._tts_model = None
+                gc.collect()
 
 
 # --- Self-test ---
@@ -371,8 +461,8 @@ if __name__ == "__main__":
         mode="resident",
     )
 
-    current = Track(title="Midnight Rain", audio_samples=np.zeros(100), duration_seconds=180.0, mood="ambient")
-    next_track = Track(title="Solar Flare", audio_samples=np.zeros(100), duration_seconds=180.0, mood="energetic")
+    current = Track(title="Midnight Rain", audio_samples=np.zeros(100, dtype=DTYPE), duration_seconds=180.0, mood="ambient")
+    next_track = Track(title="Solar Flare", audio_samples=np.zeros(100, dtype=DTYPE), duration_seconds=180.0, mood="energetic")
 
     script = dj.generate(current, next_track)
     print(f"DJ said: '{script.text}'")

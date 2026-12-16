@@ -1,0 +1,23 @@
+# Logs
+logs/
+*.log
+
+# Python cache & virtualenvs
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# Local cache & generated audio outputs
+.cache/
+outputs/
+
+# macOS
+.DS_Store
+
+# Blog drafts
+blog_post.md
+Improved_blog.md
+Improved_blog_filtered.md

@@ -1,6 +1,21 @@
 # Infinite Echo -- Performance Improvement Plan (v2.1)
 
-## Executive Summary
+> **Status Update (2026-12-16):** Most of the roadmap below has been implemented and benchmarked on Apple M5 (24GB). See [PRD.md](PRD.md), [bench/r4_speedup_results.md](bench/r4_speedup_results.md), and [bench/vocal_planner_results.md](bench/vocal_planner_results.md) for current live numbers.
+>
+> | Area | Status | Implementation / Measured Result |
+> |------|--------|----------------------------------|
+> | Look-ahead generation (§2) | **Implemented (Process-Isolated)** | Threaded MLX proved unsafe; replaced with `spawn` + `SharedMemory` worker in `pipeline/mp_music_worker.py` (`--look-ahead --mp-look-ahead`). |
+> | Adaptive non-tiled VAE decode (§3.1) | **Implemented & Measured** | `pipeline/acestep_optimizations.py` (`recommended_mlx_vae_chunk_size()`, `800` on ≤26 GB, `1536` on >26 GB, OOM fallback to `512`). 30s VAE decode: `6.04s → 5.16s` (`14.57 GB` peak); 60s `chunk=800` ran `7.96s` vs `7.21s` at `chunk=512`. |
+> | Text conditioning cache & instrumental shortcut (§4) | **Implemented & Measured** | `install_acestep_optimizations()`: instruction-prefix `DynamicCache` KV cache (with auto-calibration), prompt LRU (`maxsize=16`), and `[Instrumental]` shortcut. Text conditioning measured `0.060–0.082s` after removing MPS sync stalls. |
+> | Native 48 kHz audio pipeline (§5) | **Implemented** | `pipeline/broadcast.py`, `pipeline/music_gen.py`, `pipeline/dj_interstitial.py` run natively at 48 kHz stereo (eliminated `librosa.resample` on music; Kokoro 24→48 kHz uses `soxr`/`scipy`). |
+> | DJ off-critical-path & template mode (§6) | **Implemented** | Template DJ is default (`0ms`); LLM DJ scripts pre-generate asynchronously in `pipeline/scheduler.py` using `StationDirector` context. |
+> | Dynamic track prompts & titles (§9) | **Implemented** | `pipeline/station_director.py` drives a 5-phase arc, deduplicated titles, BPM/circle-of-fifths key progression, and live steering. |
+> | VAE / DiT fp16 quantization (§3.2, §7.1) | **Open** | Not yet enabled; good candidate to reduce 12–15 GB peak memory and unlock Planner Mode vocals below `RTF 1.0`. |
+> | Batch generation / CPU offload / thermal throttling (§7.3, §8) | **Open** | Deferred; monitor real `GenerationMetrics.peak_memory_gb` and tune 60s VAE chunking (`512` vs `800`) on 24GB hosts first. |
+
+---
+
+## Executive Summary (Original v2.1 Plan)
 
 The station is **sustainable** (RTF 0.69-0.80 in steady state, buffer growing), but not yet **seamless**. The current critical path wastes ~15-20s of every track cycle on sequential blocking work that could be pipelined or pre-computed.
 
